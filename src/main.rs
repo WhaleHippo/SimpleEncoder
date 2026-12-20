@@ -1,15 +1,11 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-mod audio;
 mod encoder;
 #[cfg(test)]
 mod encoding_tests;
-mod input;
 mod media;
-mod output;
-mod transcode;
 
-use encoder::{Encoder, Outcome};
+use encoder::{Encoder, Outcome, Tools};
 use std::{
     fs::{self, File, OpenOptions},
     io::Write,
@@ -63,62 +59,33 @@ struct Selection {
     output: PathBuf,
 }
 
-fn path_key(path: &Path) -> String {
-    let key = path.to_string_lossy();
-    if cfg!(windows) {
-        key.replace('/', "\\").to_lowercase()
-    } else {
-        key.into_owned()
+fn suggested_output(input: &Path) -> Result<PathBuf, String> {
+    let stem = input
+        .file_stem()
+        .ok_or("파일 이름을 확인해 주세요.")?
+        .to_string_lossy();
+    for index in 1..=10000 {
+        let suffix = if index == 1 {
+            String::new()
+        } else {
+            format!("_{index}")
+        };
+        let path = input.with_file_name(format!("{stem}_encoded{suffix}.mp4"));
+        if !path.exists() {
+            return Ok(path);
+        }
     }
-}
-
-#[tauri::command]
-fn suggest_outputs(
-    inputs: Vec<PathBuf>,
-    directory: Option<PathBuf>,
-    reserved: Option<Vec<PathBuf>>,
-) -> Result<Vec<PathBuf>, String> {
-    use std::collections::HashSet;
-    let mut used: HashSet<_> = reserved
-        .unwrap_or_default()
-        .iter()
-        .map(|p| path_key(p))
-        .collect();
-    inputs
-        .iter()
-        .map(|input| {
-            let stem = input
-                .file_stem()
-                .ok_or("파일 이름을 확인해 주세요.")?
-                .to_string_lossy();
-            let dir = directory
-                .as_deref()
-                .or(input.parent())
-                .filter(|p| p.is_absolute())
-                .ok_or("저장 경로를 확인해 주세요.")?;
-            for index in 1..=10000 {
-                let suffix = if index == 1 {
-                    String::new()
-                } else {
-                    format!("_{index}")
-                };
-                let path = dir.join(format!("{stem}_encoded{suffix}.mp4"));
-                if used.insert(path_key(&path)) && !path.exists() {
-                    return Ok(path);
-                }
-            }
-            Err("사용할 수 있는 출력 파일 이름이 없습니다.".into())
-        })
-        .collect()
+    Err("사용할 수 있는 출력 파일 이름이 없습니다.".into())
 }
 
 fn inspect_video(input: &Path, cancelled: impl Fn() -> bool) -> Result<Selection, String> {
     if !input.is_absolute() {
         return Err("동영상 경로를 확인해 주세요.".into());
     }
-    let info = media::probe(input, &cancelled)?;
-    let thumbnail = media::thumbnail(input, cancelled);
-    let output = suggest_outputs(vec![input.to_owned()], None, None)?.remove(0);
+    let tools = Tools::discover();
+    let info = media::probe(&tools.ffprobe, input, &cancelled)?;
+    let thumbnail = tools.thumbnail(input, &info, cancelled);
+    let output = suggested_output(input)?;
     log_event(format!("input {info:?}, thumbnail={}", thumbnail.is_some()));
     Ok(Selection {
         info,
@@ -134,7 +101,7 @@ async fn inspect(window: Window, input: PathBuf) -> Result<Selection, String> {
         worker.inspecting.store(true, Ordering::SeqCst);
         let result = inspect_video(&input, || worker.closing.load(Ordering::SeqCst));
         worker.inspecting.store(false, Ordering::SeqCst);
-        if worker.closing.load(Ordering::SeqCst) && !worker.encoder.is_busy() {
+        if worker.closing.load(Ordering::SeqCst) {
             let _ = window.destroy();
         }
         if let Err(error) = &result {
@@ -157,18 +124,20 @@ async fn encode(
         let worker = window.state::<Worker>();
         let start = Instant::now();
         log_event("encode start");
-        let result = worker.encoder.encode(&input, &output, |seconds| {
-            if worker.closing.load(Ordering::SeqCst) {
-                worker.encoder.cancel();
-            } else {
-                let _ = progress.send(seconds);
-            }
-        });
+        let result = worker
+            .encoder
+            .encode(&Tools::discover(), &input, &output, |seconds| {
+                if worker.closing.load(Ordering::SeqCst) {
+                    let _ = worker.encoder.cancel();
+                } else {
+                    let _ = progress.send(seconds);
+                }
+            });
         log_event(format!(
             "encode {result:?}, elapsed={:.2?}",
             start.elapsed()
         ));
-        if worker.closing.load(Ordering::SeqCst) && !worker.encoder.is_busy() {
+        if worker.closing.load(Ordering::SeqCst) {
             let _ = window.destroy();
         }
         result
@@ -178,7 +147,7 @@ async fn encode(
 }
 
 #[tauri::command]
-fn cancel(worker: tauri::State<'_, Worker>) {
+fn cancel(worker: tauri::State<'_, Worker>) -> Result<(), String> {
     log_event("cancel requested");
     worker.encoder.cancel()
 }
@@ -207,16 +176,13 @@ fn main() {
                 if worker.inspecting.load(Ordering::SeqCst) || worker.encoder.is_busy() {
                     api.prevent_close();
                     log_event("cancelling before exit");
-                    worker.encoder.cancel();
+                    if let Err(e) = worker.encoder.cancel() {
+                        log_event(e);
+                    }
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![
-            inspect,
-            suggest_outputs,
-            encode,
-            cancel
-        ])
+        .invoke_handler(tauri::generate_handler![inspect, encode, cancel])
         .run(tauri::generate_context!())
         .expect("Simple Encoder 실행 실패");
 }

@@ -11,9 +11,10 @@ case "${1:-}" in
         ;;
     windows)
         cargo xwin build "${flags[@]}" --target "$target" 2>&1 | tee logs/build-windows.log
-        mkdir -p dist
-        install -m 755 "${CARGO_TARGET_DIR:-target}/$target/release/simple-encoder.exe" \
-            dist/Simple-Encoder-Windows-x64.exe
+        if [[ -n "${FFMPEG_WINDOWS_DIR:-}" ]]; then
+            python3 scripts/package_windows.py "${CARGO_TARGET_DIR:-target}/$target/release/simple-encoder.exe" \
+                "$FFMPEG_WINDOWS_DIR" 2>&1 | tee logs/package-windows.log
+        fi
         ;;
     test)
         cargo test "${flags[@]}" -- --nocapture 2>&1 | tee logs/test-release.log

@@ -1,170 +1,199 @@
 use crate::{
-    encoder::{Encoder, Outcome},
-    inspect_video, media, suggest_outputs,
+    encoder::{Encoder, Outcome, Tools},
+    media::probe,
 };
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    sync::Barrier,
-    thread,
-};
+use std::{fs, path::Path, process::Command};
 use tempfile::tempdir;
 
-// Independent, generated media. No external codec tools are needed at test time.
-const AV: &[u8] = include_bytes!("../tests/fixtures/av.mp4");
-const SILENT: &[u8] = include_bytes!("../tests/fixtures/silent.webm");
-
-fn fixture(folder: &Path, name: &str, bytes: &[u8]) -> PathBuf {
-    let file = folder.join(name);
-    fs::write(&file, bytes).unwrap();
-    file
+fn make_input(tools: &Tools, path: &Path, video: &str, options: &[&str]) {
+    let result = Command::new(&tools.ffmpeg)
+        .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i", video])
+        .args(options)
+        .args(["-threads:v", "2"])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "임시 영상 생성 실패. {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
 }
 
 #[test]
-fn transcodes_and_decodes_mp4_with_audio() {
+fn encodes_video_and_audio_and_reports_progress() {
+    let tools = Tools::discover();
     let dir = tempdir().unwrap();
-    let input = fixture(dir.path(), "한글 원본.mp4", AV);
-    let selection = inspect_video(&input, || false).unwrap();
-    assert!(selection.thumbnail.unwrap().starts_with("/9j/"));
-    assert!(selection.info.audio_codec.is_some());
-    let output = selection.output;
+    let input = dir.path().join("원본 영상.mkv");
+    let output = dir.path().join("인코딩 결과.mp4");
+    make_input(
+        &tools,
+        &input,
+        "testsrc2=size=320x180:rate=24:duration=1",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=duration=1",
+            "-c:v",
+            "ffv1",
+            "-c:a",
+            "pcm_s16le",
+        ],
+    );
     let mut progress = Vec::new();
-    let result = Encoder::default()
-        .encode(&input, &output, |s| progress.push(s))
+    let outcome = Encoder::default()
+        .encode(&tools, &input, &output, |s| progress.push(s))
         .unwrap();
-    let info = media::probe(&output, || false).unwrap();
-    eprintln!("MP4 output {info:?} progress {progress:?}");
-    assert_eq!(result, Outcome::Completed);
+    assert_eq!(outcome, Outcome::Completed);
+    let info = probe(&tools.ffprobe, &output, || false).unwrap();
+    eprintln!("한글 경로 변환 결과 {info:?}, 진행 시간 {progress:?}");
+    assert!(progress.iter().any(|&s| s > 0.0));
     assert_eq!(info.video_codec, "h264");
     assert_eq!(info.audio_codec.as_deref(), Some("aac"));
-    assert_eq!((info.width, info.height), (96, 64));
-    assert!((info.duration.unwrap() - 1.0).abs() < 0.01);
-    assert!(progress.len() > 1 && progress.windows(2).all(|pair| pair[0] <= pair[1]));
-    let bytes = fs::read(&output).unwrap();
-    let position = |key: &[u8]| bytes.windows(4).position(|b| b == key).unwrap();
-    assert!(position(b"moov") < position(b"mdat"));
-    let movie =
-        mp4::Mp4Reader::read_header(std::io::Cursor::new(&bytes), bytes.len() as u64).unwrap();
-    let audio = &movie.moov.traks[1];
-    let edits = &audio.edts.as_ref().unwrap().elst.as_ref().unwrap().entries;
-    assert_eq!(edits.len(), 1);
-    assert_eq!(edits[0].segment_duration, u64::from(movie.timescale()));
-    assert_eq!(edits[0].media_time, 1024 + ruaac::ENCODER_DELAY as u64);
-    let second = dir.path().join("second.mp4");
-    assert_eq!(
-        Encoder::default().encode(&output, &second, |_| {}).unwrap(),
-        Outcome::Completed
-    );
-    let reader = mp4::Mp4Reader::read_header(
-        fs::File::open(&second).unwrap(),
-        fs::metadata(&second).unwrap().len(),
-    )
-    .unwrap();
-    assert_eq!(
-        reader.moov.traks[1].tkhd.duration,
-        u64::from(reader.timescale())
+    assert_eq!((info.width, info.height), (320, 180));
+    assert!((0.9..1.2).contains(&info.duration.unwrap()));
+
+    let decoded = Command::new(&tools.ffmpeg)
+        .args(["-nostdin", "-v", "error", "-xerror", "-i"])
+        .arg(&output)
+        .args(["-f", "null", "-"])
+        .output()
+        .unwrap();
+    assert!(
+        decoded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&decoded.stderr)
     );
 }
 
 #[test]
-fn silent_webm_keeps_resolution_and_has_no_audio() {
-    let dir = tempdir().unwrap();
-    let input = fixture(dir.path(), "silent.webm", SILENT);
-    let selection = inspect_video(&input, || false).unwrap();
-    assert!(selection.thumbnail.is_some());
-    let output = selection.output;
-    Encoder::default().encode(&input, &output, |_| {}).unwrap();
-    let info = media::probe(&output, || false).unwrap();
-    eprintln!("WebM -> MP4 {info:?}");
-    assert_eq!(info.video_codec, "h264");
-    assert_eq!(info.audio_index, None);
-    assert_eq!((info.width, info.height), (80, 54));
-    assert!((info.duration.unwrap() - 1.0).abs() < 0.01);
-}
-
-#[test]
-fn names_are_unique_across_directories_and_reserved_paths() {
-    let dir = tempdir().unwrap();
-    let path = dir.path();
-    fixture(path, "a_encoded.mp4", b"existing");
-    let names = suggest_outputs(
-        vec![path.join("1/a.mp4"), path.join("2/a.mkv")],
-        Some(path.to_owned()),
-        Some(vec![path.join("a_encoded_2.mp4")]),
-    )
-    .unwrap();
-    assert_eq!(
-        names,
-        vec![path.join("a_encoded_3.mp4"), path.join("a_encoded_4.mp4")]
-    );
-}
-
-#[test]
-fn cancels_both_jobs_and_retries_without_leftovers() {
-    let dir = tempdir().unwrap();
-    let input = fixture(dir.path(), "source.mp4", AV);
+fn cancels_without_leftovers_then_encodes_silent_odd_size_video() {
+    let tools = Tools::discover();
     let encoder = Encoder::default();
-    let ready = Barrier::new(3);
-    let resume = Barrier::new(3);
-    thread::scope(|scope| {
-        let spawn = |name: &'static str| {
-            let input = &input;
-            let encoder = &encoder;
-            let ready = &ready;
-            let resume = &resume;
-            let path = dir.path().join(name);
-            scope.spawn(move || {
-                let outcome = encoder
-                    .encode(input, &path, |seconds| {
-                        if seconds == 0.0 {
-                            ready.wait();
-                            resume.wait();
-                        }
-                    })
-                    .unwrap();
-                assert_eq!(outcome, Outcome::Cancelled);
-                assert!(!path.exists());
-            })
-        };
-        spawn("a.mp4");
-        spawn("b.mp4");
-        ready.wait();
-        let third = encoder.encode(&input, &dir.path().join("c.mp4"), |_| {});
-        encoder.cancel();
-        resume.wait();
-        assert!(third.is_err());
-    });
-    assert!(!encoder.is_busy());
-    let output = dir.path().join("retry.mp4");
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("long.mkv");
+    let output = dir.path().join("result.mp4");
+    make_input(
+        &tools,
+        &input,
+        "testsrc2=size=640x360:rate=30:duration=30",
+        &["-c:v", "mpeg4", "-q:v", "5"],
+    );
+    let mut request = None;
     let outcome = encoder
-        .encode(&input, &output, |s| {
-            if s > 0.0 {
-                encoder.cancel()
+        .encode(&tools, &input, &output, |seconds| {
+            if seconds > 0.0 && request.is_none() {
+                eprintln!("진행 시간 {seconds:.3}초에 취소 요청");
+                request = Some(encoder.cancel());
             }
         })
         .unwrap();
+    assert_eq!(request, Some(Ok(())));
     assert_eq!(outcome, Outcome::Cancelled);
+    assert!(!output.exists());
     assert_eq!(dir.path().read_dir().unwrap().count(), 1);
-    assert_eq!(
-        encoder.encode(&input, &output, |_| {}).unwrap(),
-        Outcome::Completed
+
+    let silent = dir.path().join("silent.mkv");
+    make_input(
+        &tools,
+        &silent,
+        "testsrc=size=161x91:rate=12:duration=1",
+        &["-c:v", "ffv1", "-pix_fmt", "yuv444p"],
     );
+    let outcome = encoder.encode(&tools, &silent, &output, |_| {}).unwrap();
+    assert_eq!(outcome, Outcome::Completed);
+    let info = probe(&tools.ffprobe, &output, || false).unwrap();
+    eprintln!("취소 후 무음 영상 변환 결과 {info:?}");
+    assert_eq!((info.width, info.height), (162, 92));
+    assert_eq!(info.audio_index, None);
+    assert_eq!(info.video_codec, "h264");
 }
 
 #[test]
-fn protects_existing_and_late_created_outputs_even_on_errors() {
-    let dir = tempdir().unwrap();
-    let input = fixture(dir.path(), "source.mp4", AV);
-    let invalid = fixture(dir.path(), "bad.mp4", b"bad");
-    let output = dir.path().join("output.mp4");
+fn failures_preserve_existing_files_and_remove_temporary_output() {
+    let mut tools = Tools::discover();
     let encoder = Encoder::default();
-    assert!(encoder.encode(&invalid, &output, |_| {}).is_err());
-    assert!(encoder
-        .encode(&input, &output, |s| if s > 0.0 {
-            fs::write(&output, b"another file").unwrap()
-        })
-        .is_err());
-    assert!(encoder.encode(&input, &output, |_| {}).is_err());
-    assert_eq!(fs::read(&output).unwrap(), b"another file");
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("source.mkv");
+    let existing = dir.path().join("existing.mp4");
+    let output = dir.path().join("failed.mp4");
+    make_input(
+        &tools,
+        &input,
+        "testsrc2=size=160x90:duration=0.5",
+        &["-c:v", "ffv1"],
+    );
+    fs::write(&existing, b"preserve").unwrap();
+    let error = encoder
+        .encode(&tools, &input, &existing, |_| {})
+        .unwrap_err();
+    eprintln!("기존 출력 보호 확인. {error}");
+    assert_eq!(fs::read(&existing).unwrap(), b"preserve");
+    let error = encoder
+        .encode(&tools, &existing, &output, |_| {})
+        .unwrap_err();
+    eprintln!("손상된 입력 거부 확인. {error}");
+    tools.ffmpeg = dir.path().join("missing-ffmpeg");
+    let error = encoder.encode(&tools, &input, &output, |_| {}).unwrap_err();
+    eprintln!("FFmpeg 실행 실패 처리 확인. {error}");
+    assert!(!output.exists());
+    assert_eq!(dir.path().read_dir().unwrap().count(), 2);
+}
+
+#[test]
+fn previews_media_and_protects_files_created_during_encoding() {
+    let tools = Tools::discover();
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("영상.원본.mov");
+    make_input(
+        &tools,
+        &input,
+        "testsrc2=size=320x180:duration=1",
+        &["-c:v", "mpeg4"],
+    );
+    fs::write(dir.path().join("영상.원본_encoded.mp4"), b"existing").unwrap();
+    let selection = crate::inspect_video(&input, || false).unwrap();
+    let output = selection.output;
+    assert_eq!(output, dir.path().join("영상.원본_encoded_2.mp4"));
+    assert!(selection.thumbnail.unwrap().starts_with("/9j/"));
+    let encoder = Encoder::default();
+    let result = encoder.encode(&tools, &input, &output, |seconds| {
+        if seconds == 0.0 {
+            return;
+        }
+        assert!(encoder.is_busy());
+        assert!(encoder.encode(&tools, &input, &output, |_| {}).is_err());
+        fs::write(&output, b"created while encoding").unwrap();
+    });
+    eprintln!("인코딩 중 생성된 파일 보호 확인. {result:?}");
+    assert!(result.is_err());
+    assert_eq!(fs::read(output).unwrap(), b"created while encoding");
     assert_eq!(dir.path().read_dir().unwrap().count(), 3);
+    assert!(!encoder.is_busy());
+}
+
+#[test]
+fn cancellation_while_reading_metadata_leaves_no_output() {
+    let dir = tempdir().unwrap();
+    let tools = Tools::discover();
+    let encoder = Encoder::default();
+    let input = dir.path().join("early.mkv");
+    let output = dir.path().join("early.mp4");
+    make_input(
+        &tools,
+        &input,
+        "testsrc2=size=160x90:duration=1",
+        &["-c:v", "ffv1"],
+    );
+    let outcome = encoder
+        .encode(&tools, &input, &output, |progress| {
+            assert_eq!(progress, 0.0);
+            encoder.cancel().unwrap();
+        })
+        .unwrap();
+    eprintln!("파일 분석 중 취소 결과 {outcome:?}");
+    assert_eq!(outcome, Outcome::Cancelled);
+    assert!(!output.exists());
+    assert!(!encoder.is_busy());
 }
