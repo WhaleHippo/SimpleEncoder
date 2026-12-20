@@ -1,0 +1,7 @@
+{
+  "rust-analyzer.check.extraArgs": ["--release"],
+  "rust-analyzer.cargo.buildScripts.overrideCommand": [
+    "cargo", "check", "--release", "--locked", "--quiet", "--workspace",
+    "--message-format=json", "--all-targets", "--keep-going"
+  ]
+}

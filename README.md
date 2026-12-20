@@ -1,0 +1,51 @@
+# Simple Encoder
+
+Rust와 Tauri 2로 만든 단일 동영상 인코더입니다. 로컬에서 FFmpeg로 영상과 오디오를 변환합니다.
+
+## 실행
+
+- **Windows x64**에서 `dist/Simple-Encoder-Windows-x64.zip`을 모두 풀고 `Simple Encoder` 폴더의 `simple-encoder.exe`를 실행합니다. FFmpeg와 FFprobe를 같은 폴더에 두세요. Tauri 화면에는 Microsoft Edge WebView2 런타임이 필요합니다.
+- **Linux**에서는 GTK 3, WebKitGTK 4.1과 FFmpeg가 설치된 환경에서 `target/release/simple-encoder`를 실행합니다.
+
+동영상을 창에 끌어놓거나 **파일 선택**으로 불러옵니다. 기본 저장 위치는 원본과 같은 폴더의 `원본이름_encoded.mp4`입니다. 같은 이름이 있으면 번호가 붙습니다. **변경**으로 경로와 이름을 바꾼 다음 **인코딩 시작**을 누릅니다. 기존 파일은 덮어쓰지 않습니다.
+
+## 출력
+
+| 항목 | 고정값 |
+| --- | --- |
+| 컨테이너 | MP4, faststart |
+| 비디오 | H.264 (libx264), CRF 23, medium, yuv420p |
+| 오디오 | AAC 160 kbps. 입력이 무음이면 오디오 트랙 없음 |
+
+기본 비디오 한 트랙과 기본 오디오 한 트랙을 사용합니다. 자막과 추가 트랙은 포함하지 않습니다. 영상의 가로 또는 세로가 홀수이면 해당 방향으로 한 픽셀을 채웁니다. 변환은 저장 폴더의 임시 파일에 진행되며 성공할 때만 결과 파일이 생깁니다.
+
+## 릴리스 빌드와 테스트
+
+Linux 또는 WSL에서 Rust stable과 Tauri 2용 GTK 3 및 WebKitGTK 4.1 개발 패키지를 준비합니다. UI는 빌드 시 `ui/`에서 직접 포함합니다. 실행과 테스트에 필요한 `ffmpeg`, `ffprobe`는 실행 파일 옆에서 먼저 찾고, 없으면 PATH에서 찾습니다. FFmpeg 빌드는 libx264와 AAC 인코더를 지원해야 합니다.
+
+```sh
+./scripts/release.sh linux
+./scripts/release.sh test
+```
+
+Windows x64 크로스빌드에는 LLVM 도구(Clang, llvm-rc), cargo-xwin, MSVC 대상이 필요합니다. cargo-xwin은 첫 실행에서 필요한 SDK를 준비합니다. 기존 MSVC sysroot를 쓸 때는 cargo-xwin의 `XWIN_CROSS_COMPILER=clang` 및 `XWIN_MSVC_SYSROOT` 설정을 사용할 수 있습니다.
+
+```sh
+rustup target add x86_64-pc-windows-msvc
+cargo install cargo-xwin --locked
+./scripts/release.sh windows
+```
+
+실행 파일은 `target/x86_64-pc-windows-msvc/release/simple-encoder.exe`에 생성됩니다. ZIP까지 만들려면 Python 3와 정적 Windows x64 FFmpeg 배포본을 사용합니다. `FFMPEG_WINDOWS_DIR`는 `bin/ffmpeg.exe`, `bin/ffprobe.exe`, `LICENSE`, `README.txt`가 들어 있는 배포본 최상위 폴더입니다.
+
+```sh
+FFMPEG_WINDOWS_DIR=/path/to/ffmpeg ./scripts/release.sh windows
+```
+
+Windows 실행 연동이 활성화된 WSL에서는 다음 명령으로 Windows 릴리스 테스트를 실행합니다. Windows 쪽 PATH에서도 FFmpeg와 FFprobe를 찾을 수 있어야 합니다.
+
+```sh
+./scripts/release.sh test-windows
+```
+
+빌드 및 테스트 로그는 프로젝트의 `logs/`에 남습니다. 앱 실행 로그는 Windows의 `%LOCALAPPDATA%\io.simpleencoder.desktop\logs\encoder.log`, Linux의 `$XDG_DATA_HOME/io.simpleencoder.desktop/logs/encoder.log`에 남습니다. Linux에서 XDG_DATA_HOME을 설정하지 않았다면 기본 경로는 `~/.local/share`입니다.

@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 122" width="160" height="122">
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2=".76" y2="1">
+      <stop stop-color="#c8adff"/>
+      <stop offset=".47" stop-color="#966ffb"/>
+      <stop offset="1" stop-color="#6737dc"/>
+    </linearGradient>
+    <linearGradient id="slate" x1="0" y1="0" x2=".75" y2=".95">
+      <stop stop-color="#ac89fc"/>
+      <stop offset="1" stop-color="#6c4ce5"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2=".5" y2="1">
+      <stop stop-color="#e6d8ff"/>
+      <stop offset="1" stop-color="#9f7bff"/>
+    </linearGradient>
+    <linearGradient id="shine" x1=".52" y1="0" x2=".54" y2="1">
+      <stop stop-color="#fff" stop-opacity=".24"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="play" x2=".45" y2="1">
+      <stop stop-color="white"/>
+      <stop offset="1" stop-color="#ede8ff"/>
+    </linearGradient>
+    <clipPath id="top"><path d="M36 46v-9a7 7 0 0 1 7-7h77a7 7 0 0 1 7 7v9z"/></clipPath>
+    <clipPath id="band"><rect x="36" y="46" width="91" height="14" rx="1.5"/></clipPath>
+  </defs>
+  <g transform="rotate(-6 80 70)">
+    <rect x="36" y="50" width="91" height="58" rx="12" fill="#4b29af"/>
+    <rect x="36" y="48" width="91" height="57" rx="11" fill="url(#body)" stroke="url(#edge)" stroke-width="1.3"/>
+    <path d="M37 57h83l-53 47H48q-11 0-11-11z" fill="url(#shine)"/>
+    <g clip-path="url(#band)">
+      <rect x="36" y="46" width="91" height="14" fill="#433087"/>
+      <path d="M50 46l10 14h12L62 46zm26 0 10 14h12L88 46zm26 0 10 14h12l-10-14z" fill="#c6b1ff"/>
+      <path d="M36 46h91" stroke="#e3d3ff" stroke-width="2"/>
+    </g>
+    <g transform="rotate(-14 36 46)">
+      <path d="M36 46v-8a7 7 0 0 1 7-7h77a7 7 0 0 1 7 7v8q0 3-3 3H39q-3 0-3-3" fill="#4b2fae"/>
+      <g clip-path="url(#top)">
+        <path fill="url(#slate)" d="M36 30h91v16H36z"/>
+        <path d="M49 46l11-16h12L61 46zm26 0 11-16h12L87 46zm26 0 11-16h12l-11 16z" fill="#f0e8ff"/>
+      </g>
+      <path d="M36 46v-9a7 7 0 0 1 7-7h77a7 7 0 0 1 7 7v9" fill="none" stroke="url(#edge)" stroke-width="1.4"/>
+    </g>
+    <circle cx="43.5" cy="52.5" r="2.6" fill="#b49afc"/>
+    <path d="M74 74q0-6 5-3l15 9q5 3 0 6l-15 9q-5 3-5-3z" fill="#442491" opacity=".42"/>
+    <path d="M74 71q0-6 5-3l15 9q5 3 0 6l-15 9q-5 3-5-3z" fill="url(#play)"/>
+  </g>
+</svg>
