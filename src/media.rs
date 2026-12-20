@@ -23,6 +23,17 @@ pub struct MediaInfo {
     pub audio_index: Option<u32>,
 }
 
+pub fn tool_command(path: &Path) -> Command {
+    let mut command = Command::new(path);
+    command.stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    command
+}
+
 // Inspection tools should never hold up cancellation or close indefinitely.
 pub fn capture(
     command: &mut Command,
@@ -30,7 +41,6 @@ pub fn capture(
 ) -> io::Result<(ExitStatus, Vec<u8>)> {
     const MAX_OUTPUT: u64 = 4 * 1024 * 1024;
     let mut child = command
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
@@ -80,12 +90,7 @@ pub fn probe(
         return Err("동영상 파일을 선택해 주세요.".into());
     }
 
-    let mut command = Command::new(ffprobe);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
+    let mut command = tool_command(ffprobe);
     command
         .args(["-v", "error", "-protocol_whitelist", "file", "-of", "json"])
         .arg("-show_entries")

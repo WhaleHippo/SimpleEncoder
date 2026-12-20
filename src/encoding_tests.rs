@@ -197,3 +197,104 @@ fn cancellation_while_reading_metadata_leaves_no_output() {
     assert!(!output.exists());
     assert!(!encoder.is_busy());
 }
+
+#[test]
+fn detects_each_missing_tool_and_explains_installation() {
+    let tools = Tools::discover();
+    tools.check().unwrap();
+
+    let dir = tempdir().unwrap();
+    let missing = dir.path().join("not-installed");
+    for (ffmpeg, ffprobe, unavailable) in [
+        (&missing, &tools.ffprobe, "ffmpeg"),
+        (&tools.ffmpeg, &missing, "ffprobe"),
+        (&missing, &missing, "ffmpeg"),
+    ] {
+        let warning = Tools {
+            ffmpeg: ffmpeg.clone(),
+            ffprobe: ffprobe.clone(),
+        }
+        .check()
+        .unwrap_err();
+        eprintln!("Installation warning: {warning}");
+        let headline = warning.lines().next().unwrap();
+        assert!(headline.contains(unavailable));
+        assert_eq!(headline.contains("ffmpeg"), ffmpeg == &missing);
+        assert_eq!(headline.contains("ffprobe"), ffprobe == &missing);
+        assert!(warning.contains("설치") && warning.contains("PATH"));
+    }
+}
+
+#[test]
+fn batch_names_avoid_collisions_across_folders_and_extensions() {
+    let dir = tempdir().unwrap();
+    let path = dir.path();
+    fs::write(path.join("영상_encoded.mp4"), b"existing").unwrap();
+    let names = crate::suggest_outputs(
+        vec![path.join("1/영상.ts"), path.join("2/영상.avi")],
+        Some(path.to_owned()),
+        Some(vec![path.join("영상_encoded_2.mp4")]),
+    )
+    .unwrap();
+    assert_eq!(
+        names,
+        [
+            path.join("영상_encoded_3.mp4"),
+            path.join("영상_encoded_4.mp4")
+        ]
+    );
+}
+
+#[test]
+fn limits_batch_to_two_cancels_both_and_retries() {
+    use std::{sync::mpsc, thread, time::Duration};
+    let dir = tempdir().unwrap();
+    let path = dir.path();
+    let input = path.join("sample.ts");
+    let tools = Tools::discover();
+    make_input(
+        &tools,
+        &input,
+        "testsrc2=size=320x180:duration=1",
+        &["-c:v", "mpeg2video"],
+    );
+    let encoder = Encoder::default();
+    let (ready, received) = mpsc::channel();
+    thread::scope(|scope| {
+        let mut releases = Vec::new();
+        for name in ["a.mp4", "b.mp4"] {
+            let (release, wait) = mpsc::channel();
+            releases.push(release);
+            let ready = ready.clone();
+            let (encoder, tools, input) = (&encoder, &tools, &input);
+            scope.spawn(move || {
+                let outcome = encoder.encode(tools, input, &path.join(name), |s| {
+                    if s == 0.0 {
+                        ready.send(()).unwrap();
+                        wait.recv_timeout(Duration::from_secs(10)).unwrap();
+                    }
+                });
+                assert_eq!(outcome, Ok(Outcome::Cancelled));
+            });
+        }
+        for _ in 0..2 {
+            received.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        let third = encoder.encode(&tools, &input, &path.join("c.mp4"), |_| {});
+        encoder.cancel().unwrap();
+        for release in releases {
+            release.send(()).unwrap();
+        }
+        assert!(third.is_err());
+    });
+    assert!(!encoder.is_busy());
+    assert_eq!(path.read_dir().unwrap().count(), 1);
+    let output = path.join("a.mp4");
+    assert_eq!(
+        encoder.encode(&tools, &input, &output, |_| {}),
+        Ok(Outcome::Completed)
+    );
+    let info = probe(&tools.ffprobe, &output, || false).unwrap();
+    eprintln!("MPEG-TS retry {info:?}");
+    assert_eq!(info.video_codec, "h264");
+}

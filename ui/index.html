@@ -20,13 +20,35 @@
       </div>
       <div id="loading" role="status" hidden>동영상 정보를 읽는 중…</div>
       <div id="source" hidden>
-        <button id="remove" title="동영상 제거" aria-label="동영상 제거">
+        <button id="remove" class="remove" title="동영상 제거" aria-label="동영상 제거">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
         </button>
         <div class="preview"><img id="thumbnail" alt="" draggable="false"></div>
         <h1 id="name"></h1>
         <p id="details"></p>
       </div>
+      <button id="add" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        파일 추가
+      </button>
+      <div id="batch" hidden>
+        <div id="summary" role="status"></div>
+        <ul id="files" aria-label="동영상 목록"></ul>
+      </div>
+      <template id="file-template">
+        <li class="file">
+          <img alt="" draggable="false" loading="lazy" decoding="async">
+          <div class="file-info">
+            <strong></strong>
+            <p></p>
+            <progress max="100" hidden></progress>
+          </div>
+          <span class="file-status"></span>
+          <button class="remove" title="동영상 제거">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+          </button>
+        </li>
+      </template>
       <div id="feedback" role="status" hidden>
         <div class="status"><span id="message"></span><span id="percent"></span></div>
         <progress id="progress" aria-label="인코딩 진행률" max="100" hidden></progress>
